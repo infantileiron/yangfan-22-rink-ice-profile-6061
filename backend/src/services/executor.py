@@ -7,11 +7,13 @@ from sqlalchemy import and_, or_, select, update
 
 from src.business.algorithm import analyze
 from src.business.profile import PROFILE
+from src.business.transforms import rebuild_reference
 from src.config.settings import ARTIFACTS, Session
 from src.constants.workflow import Stage
 from src.models.base import new_id, utcnow
 from src.models.dataset import Dataset
 from src.models.run import Run
+from src.services import model_versions
 from src.services.audit import record
 from src.services.exports import result_keys
 from src.utils.csv_data import render_csv
@@ -38,17 +40,30 @@ def claim():
         )
         if run is None:
             return None
+        dataset = db.get(Dataset, run.dataset_id)
+        # 领取瞬间快照生效模型：今夜待签刮程一次性整体切换，重试沿用同一版本。
+        active, bootstrapped = model_versions.ensure_active_model(db, dataset.rows, "worker")
+        if run.model_version is None:
+            run.model_version = active.version
+            bound = active
+        else:
+            # 中断重试：沿用首次领取时绑定的版本，即便期间已换版也不漂移。
+            bound = model_versions.version_by_name(db, run.model_version)
         run.status = Stage.RUNNING.value
         run.lease = new_id()
         run.started_at = utcnow()
         run.attempts += 1
-        dataset = db.get(Dataset, run.dataset_id)
-        return run.id, run.lease, run.parameter, dataset.rows
+        # 同数据集已签发的格保留原模型，不再进入本次刮程。
+        excluded = sorted(model_versions.signed_sample_ids(db, run.dataset_id))
+        model_params = model_versions.params_of(bound)
+        if bootstrapped:
+            record(db, "worker", "model_bound", run.id)
+        return run.id, run.lease, run.parameter, dataset.rows, run.model_version, model_params, excluded
 
 
 def verify_result(result):
     if not result["rows"]:
-        raise ValueError("当前参数没有得到可交接的结果。请检查数据并调整参数。")
+        raise ValueError("当前参数没有得到可交接的结果。请检查输入并调整参数。")
     samples = set()
     chart = PROFILE["chart"]["key"]
     for row in result["rows"]:
@@ -62,12 +77,13 @@ def verify_result(result):
 
 
 def execute(job):
-    run_id, lease, parameter, rows = job
+    run_id, lease, parameter, rows, model_version, model_params, excluded = job
     artifact = None
     result = None
     error = None
     try:
-        result = verify_result(analyze(rows, parameter))
+        transformer = rebuild_reference(model_params)
+        result = verify_result(analyze(rows, parameter, transformer, model_version, excluded))
         artifact = f"{run_id}-{lease}.csv"
         path = ARTIFACTS / artifact
         temporary = path.with_suffix(".tmp")

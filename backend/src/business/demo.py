@@ -37,3 +37,18 @@ def demo_rows():
         for cell, (primary, secondary) in enumerate(readings[strip_code], 1):
             rows.append(point(f"N-{strip_code}{cell:02}", "待排程", "SW-1129-N", strip, cell, primary, secondary))
     return rows
+
+
+def night_rows():
+    """夜班补录批次：原三轮拟合 + 两轮新补历史拟合，留出与待排测次保持不变。"""
+    rows = demo_rows()
+    rng = Random(22920261129)
+    for scan_index in (6, 7):
+        scan = f"SW-1129-H{scan_index:02}"
+        for strip_code, strip in STRIPS:
+            for cell in range(1, 17):
+                typical_height = min(2.1, rng.lognormvariate(-1.2, 0.85)) - 0.43
+                primary = typical_height + rng.gauss(0, 0.024)
+                secondary = typical_height + rng.gauss(0, 0.024)
+                rows.append(point(f"H{scan_index:02}-{strip_code}{cell:02}", "拟合", scan, strip, cell, primary, secondary))
+    return rows

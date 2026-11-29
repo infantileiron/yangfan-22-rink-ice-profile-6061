@@ -3,8 +3,8 @@ from fastapi import APIRouter, Depends
 from src.business.profile import PROFILE
 from src.controllers import workspace
 from src.routes.dependencies import analyst, current_account, reviewer
-from src.schemas.requests import Import, ReviewRequest, RunRequest
-from src.services import audit, datasets, exports, reviews, runs
+from src.schemas.requests import Import, RetrainRequest, ReviewRequest, RunRequest
+from src.services import audit, datasets, exports, model_versions, reviews, runs
 
 router = APIRouter(dependencies=[Depends(current_account)])
 
@@ -31,6 +31,16 @@ router.add_api_route("/datasets/{dataset_id}/csv", workspace.dataset_csv, method
 @router.get("/runs")
 def list_runs():
     return runs.list_runs()
+
+
+@router.get("/models")
+def list_models():
+    return model_versions.list_models()
+
+
+@router.post("/models/retrain", status_code=201)
+def retrain_model(body: RetrainRequest, account=Depends(analyst)):
+    return model_versions.retrain(body.dataset_id, account.email)
 
 
 @router.post("/runs", status_code=202)
